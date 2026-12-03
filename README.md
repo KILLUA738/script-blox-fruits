@@ -11,7 +11,9 @@ if getgenv().HaizHubCleanup then pcall(getgenv().HaizHubCleanup) end
 
 local conns = {}
 local farming = false
-local SPEED = 200 -- studs/s (menor = mais seguro)
+local SPEED = 200      -- studs/s
+local AURA_RANGE = 60  -- alcance do kill aura (studs)
+local HOVER = 8        -- altura acima do mob
 
 local QUESTS = {
     {1,"BanditQuest1",1,"Bandit"},{10,"JungleQuest",1,"Monkey"},
@@ -77,20 +79,20 @@ local function getTool()
     return chosen
 end
 
-local function findMob(name: string)
+-- lista todos os mobs vivos do tipo, do mais perto ao mais longe
+local function getMobs(name: string, from: Vector3)
+    local list = {}
     local folder = workspace:FindFirstChild("Enemies")
-    if not folder then return end
-    local root = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
-    local best, bestD
+    if not folder then return list end
     for _, m in ipairs(folder:GetChildren()) do
         local h = m:FindFirstChildOfClass("Humanoid")
         local r = m:FindFirstChild("HumanoidRootPart")
         if m.Name == name and h and r and h.Health > 0 then
-            local d = root and (root.Position - r.Position).Magnitude or 0
-            if not bestD or d < bestD then best, bestD = m, d end
+            table.insert(list, {mob = m, hum = h, hrp = r, dist = (from - r.Position).Magnitude})
         end
     end
-    return best
+    table.sort(list, function(a, b) return a.dist < b.dist end)
+    return list
 end
 
 local function attack()
@@ -121,7 +123,8 @@ local function farmLoop()
         pcall(function()
             local char = plr.Character
             local root = char and char:FindFirstChild("HumanoidRootPart")
-            if not root then task.wait(1) return end
+            local myHum = char and char:FindFirstChildOfClass("Humanoid")
+            if not root or not myHum or myHum.Health <= 0 then task.wait(1) return end
 
             local q = getQuest()
             if not questActive() then
@@ -129,18 +132,29 @@ local function farmLoop()
                 task.wait(0.5 + math.random() * 0.3)
             end
 
-            local mob = findMob(q[4])
-            if not mob then task.wait(0.6) return end
-            local hum = mob:FindFirstChildOfClass("Humanoid")
-            local hrp = mob:FindFirstChild("HumanoidRootPart")
+            local mobs = getMobs(q[4], root.Position)
+            if #mobs == 0 then task.wait(0.6) return end
 
-            while farming and hum and hum.Health > 0 and mob.Parent and root.Parent do
-                local target = hrp.CFrame * CFrame.new(0, 8, 0) * CFrame.Angles(math.rad(-90), 0, 0)
-                moveTo(root, target)
+            -- kill aura: vai no mais perto e bate em todos no alcance
+            while farming and root.Parent and myHum.Health > 0 do
+                mobs = getMobs(q[4], root.Position)
+                if #mobs == 0 or not questActive() then break end
+
+                local nearest = mobs[1]
+                moveTo(root, nearest.hrp.CFrame * CFrame.new(0, HOVER, 0) * CFrame.Angles(math.rad(-90), 0, 0))
                 root.AssemblyLinearVelocity = Vector3.zero
-                attack()
-                task.wait(0.05 + math.random() * 0.05)
-                if not questActive() then break end
+
+                local inRange = 0
+                for _, e in ipairs(mobs) do
+                    if (root.Position - e.hrp.Position).Magnitude <= AURA_RANGE then
+                        inRange += 1
+                    end
+                end
+                for _ = 1, math.max(1, inRange) do
+                    attack()
+                    task.wait(0.03 + math.random() * 0.03)
+                end
+                task.wait(0.04 + math.random() * 0.04)
             end
         end)
         task.wait(0.05)
@@ -154,7 +168,7 @@ table.insert(conns, plr.Idled:Connect(function()
     VU:ClickButton2(Vector2.new())
 end))
 
--- GUI (mobile friendly)
+-- GUI
 local gui = Instance.new("ScreenGui")
 gui.Name = "HaizHub"
 gui.ResetOnSpawn = false
