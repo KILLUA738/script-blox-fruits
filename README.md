@@ -11,11 +11,11 @@ if getgenv().HaizHubCleanup then pcall(getgenv().HaizHubCleanup) end
 
 local conns = {}
 local farming = false
-local SPEED = 200      -- studs/s
-local AURA_RANGE = 60  -- alcance do kill aura (studs)
-local HOVER = 8        -- altura acima do mob
+local SPEED = 200
+local AURA_RANGE = 60
+local HOVER = 8
 
-local QUESTS = {
+local SEA1 = {
     {1,"BanditQuest1",1,"Bandit"},{10,"JungleQuest",1,"Monkey"},
     {15,"JungleQuest",2,"Gorilla"},{30,"BuggyQuest1",1,"Pirate"},
     {40,"BuggyQuest1",2,"Brute"},{60,"DesertQuest",1,"Desert Bandit"},
@@ -30,6 +30,22 @@ local QUESTS = {
     {525,"SkyExp2Quest",1,"Royal Squad"},{550,"SkyExp2Quest",2,"Royal Soldier"},
     {625,"FountainQuest",1,"Galley Pirate"},{650,"FountainQuest",2,"Galley Captain"},
 }
+
+local SEA2 = {
+    {700,"Area1Quest",1,"Raider"},{725,"Area1Quest",2,"Mercenary"},
+    {775,"Area2Quest",1,"Swan Pirate"},{800,"Area2Quest",2,"Factory Staff"},
+    {875,"MarineQuest3",1,"Marine Lieutenant"},{900,"MarineQuest3",2,"Marine Captain"},
+    {950,"ZombieQuest",1,"Zombie"},{975,"ZombieQuest",2,"Vampire"},
+    {1000,"SnowMountainQuest",1,"Snow Trooper"},{1050,"SnowMountainQuest",2,"Winter Warrior"},
+    {1100,"IceSideQuest",1,"Lab Subordinate"},{1125,"IceSideQuest",2,"Horned Warrior"},
+    {1175,"FireSideQuest",1,"Magma Ninja"},{1200,"FireSideQuest",2,"Lava Pirate"},
+    {1250,"ShipQuest1",1,"Ship Deckhand"},{1275,"ShipQuest1",2,"Ship Engineer"},
+    {1300,"ShipQuest2",1,"Ship Steward"},{1325,"ShipQuest2",2,"Ship Officer"},
+    {1350,"FrostQuest",1,"Arctic Warrior"},{1375,"FrostQuest",2,"Snow Lurker"},
+    {1425,"ForgottenQuest",1,"Sea Soldier"},{1450,"ForgottenQuest",2,"Water Fighter"},
+}
+
+local QUESTS = (game.PlaceId == 4442272183) and SEA2 or SEA1
 
 local function getLevel(): number
     local d = plr:FindFirstChild("Data")
@@ -79,7 +95,6 @@ local function getTool()
     return chosen
 end
 
--- lista todos os mobs vivos do tipo, do mais perto ao mais longe
 local function getMobs(name: string, from: Vector3)
     local list = {}
     local folder = workspace:FindFirstChild("Enemies")
@@ -95,6 +110,21 @@ local function getMobs(name: string, from: Vector3)
     return list
 end
 
+-- ponto de spawn do mob (para carregar os inimigos quando estão longe)
+local function findSpawn(name: string, from: Vector3)
+    local origin = workspace:FindFirstChild("_WorldOrigin")
+    local spawns = origin and origin:FindFirstChild("EnemySpawns")
+    if not spawns then return end
+    local best, bestD
+    for _, s in ipairs(spawns:GetChildren()) do
+        if s:IsA("BasePart") and string.find(s.Name, name, 1, true) then
+            local d = (from - s.Position).Magnitude
+            if not bestD or d < bestD then best, bestD = s, d end
+        end
+    end
+    return best
+end
+
 local function attack()
     local tool = getTool()
     if tool and tool.Parent == plr.Character then
@@ -108,7 +138,6 @@ local function attack()
     end)
 end
 
--- noclip só durante o farm
 table.insert(conns, Run.Stepped:Connect(function()
     if not farming then return end
     local char = plr.Character
@@ -118,27 +147,57 @@ table.insert(conns, Run.Stepped:Connect(function()
     end
 end))
 
+local status
+local function setStatus(t: string)
+    if status then status.Text = t end
+end
+
 local function farmLoop()
     while farming do
         pcall(function()
             local char = plr.Character
             local root = char and char:FindFirstChild("HumanoidRootPart")
             local myHum = char and char:FindFirstChildOfClass("Humanoid")
-            if not root or not myHum or myHum.Health <= 0 then task.wait(1) return end
+            if not root or not myHum or myHum.Health <= 0 then
+                setStatus("aguardando personagem")
+                task.wait(1)
+                return
+            end
 
             local q = getQuest()
+
             if not questActive() then
-                RS.Remotes.CommF_:InvokeServer("StartQuest", q[2], q[3])
-                task.wait(0.5 + math.random() * 0.3)
+                setStatus("pegando quest: " .. q[2])
+                local sp = findSpawn(q[4], root.Position)
+                if sp then moveTo(root, sp.CFrame * CFrame.new(0, HOVER, 0)) end
+                local ok = pcall(function()
+                    RS.Remotes.CommF_:InvokeServer("StartQuest", q[2], q[3])
+                end)
+                task.wait(0.6 + math.random() * 0.3)
+                if not questActive() then
+                    setStatus(ok and "quest nao iniciou (perto do NPC?)" or "erro no remote")
+                end
             end
 
             local mobs = getMobs(q[4], root.Position)
-            if #mobs == 0 then task.wait(0.6) return end
+            if #mobs == 0 then
+                local sp = findSpawn(q[4], root.Position)
+                if sp then
+                    setStatus("indo ao spawn: " .. q[4])
+                    moveTo(root, sp.CFrame * CFrame.new(0, HOVER, 0))
+                    root.AssemblyLinearVelocity = Vector3.zero
+                    task.wait(1)
+                else
+                    setStatus("spawn nao encontrado: " .. q[4])
+                    task.wait(1)
+                end
+                return
+            end
 
-            -- kill aura: vai no mais perto e bate em todos no alcance
             while farming and root.Parent and myHum.Health > 0 do
                 mobs = getMobs(q[4], root.Position)
                 if #mobs == 0 or not questActive() then break end
+                setStatus("farmando " .. q[4] .. " (" .. #mobs .. ")")
 
                 local nearest = mobs[1]
                 moveTo(root, nearest.hrp.CFrame * CFrame.new(0, HOVER, 0) * CFrame.Angles(math.rad(-90), 0, 0))
@@ -159,10 +218,10 @@ local function farmLoop()
         end)
         task.wait(0.05)
     end
+    setStatus("parado")
     if currentTween then currentTween:Cancel() end
 end
 
--- anti-afk
 table.insert(conns, plr.Idled:Connect(function()
     VU:CaptureController()
     VU:ClickButton2(Vector2.new())
@@ -176,9 +235,11 @@ if not pcall(function() gui.Parent = (gethui and gethui()) or game:GetService("C
     gui.Parent = plr:WaitForChild("PlayerGui")
 end
 
+local FULL, MINI = UDim2.fromOffset(230, 140), UDim2.fromOffset(230, 36)
+
 local main = Instance.new("Frame")
-main.Size = UDim2.fromOffset(210, 115)
-main.Position = UDim2.new(0.5, -105, 0.3, 0)
+main.Size = FULL
+main.Position = UDim2.new(0.5, -115, 0.3, 0)
 main.BackgroundColor3 = Color3.fromRGB(110, 50, 190)
 main.BackgroundTransparency = 0.35
 main.BorderSizePixel = 0
@@ -212,9 +273,15 @@ mini.BorderSizePixel = 0
 mini.Parent = main
 Instance.new("UICorner", mini).CornerRadius = UDim.new(0, 8)
 
+local body = Instance.new("Frame")
+body.Size = UDim2.new(1, 0, 1, -36)
+body.Position = UDim2.new(0, 0, 0, 36)
+body.BackgroundTransparency = 1
+body.Parent = main
+
 local btn = Instance.new("TextButton")
 btn.Size = UDim2.new(1, -24, 0, 44)
-btn.Position = UDim2.new(0, 12, 0, 56)
+btn.Position = UDim2.new(0, 12, 0, 6)
 btn.BackgroundColor3 = Color3.fromRGB(80, 30, 150)
 btn.BackgroundTransparency = 0.25
 btn.Text = "Auto Farm Level: OFF"
@@ -222,14 +289,26 @@ btn.Font = Enum.Font.GothamMedium
 btn.TextSize = 14
 btn.TextColor3 = Color3.new(1, 1, 1)
 btn.BorderSizePixel = 0
-btn.Parent = main
+btn.Parent = body
 Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
+
+status = Instance.new("TextLabel")
+status.Size = UDim2.new(1, -24, 0, 36)
+status.Position = UDim2.new(0, 12, 0, 56)
+status.BackgroundTransparency = 1
+status.Text = "parado"
+status.TextWrapped = true
+status.TextXAlignment = Enum.TextXAlignment.Left
+status.Font = Enum.Font.Gotham
+status.TextSize = 12
+status.TextColor3 = Color3.fromRGB(235, 220, 255)
+status.Parent = body
 
 local minimized = false
 table.insert(conns, mini.Activated:Connect(function()
     minimized = not minimized
-    btn.Visible = not minimized
-    main.Size = minimized and UDim2.fromOffset(210, 36) or UDim2.fromOffset(210, 115)
+    body.Visible = not minimized
+    main.Size = minimized and MINI or FULL
     mini.Text = minimized and "+" or "-"
 end))
 
